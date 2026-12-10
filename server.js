@@ -419,6 +419,22 @@ app.post('/api/hanbaiou-csv', (req, res) => {
   }
 });
 
+// POST /api/hanbaiou-products-csv — 伝票に出てくる全品番の商品台帳CSV（売上伝票より先に取り込む）
+app.post('/api/hanbaiou-products-csv', (req, res) => {
+  try {
+    const { slips, filename } = req.body;
+    if (!Array.isArray(slips) || slips.length === 0) return res.status(400).json({ error: '伝票データが必要です' });
+    const rows = hanbaiou.buildProductRows(slips);
+    const safeFilename = encodeURIComponent(filename || '販売王_商品台帳');
+    res.setHeader('Content-Type', 'text/csv; charset=Shift_JIS');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeFilename}.csv`);
+    res.send(hanbaiou.toCsvBuffer(rows, hanbaiou.PRODUCT_HEADER));
+  } catch (err) {
+    console.error('hanbaiou-products-csv error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`発注書スキャナー起動中: http://localhost:${PORT}`);
 });

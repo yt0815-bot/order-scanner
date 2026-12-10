@@ -55,10 +55,11 @@
   <div id="slips"></div>
   <div class="card" id="export-card" hidden>
     <div class="actions">
-      <button id="download">販売王CSVをダウンロード</button>
+      <button id="download-products">① 商品台帳CSV</button>
+      <button id="download">② 売上伝票CSV</button>
       <span id="export-msg" style="font-size:.85rem"></span>
     </div>
-    <p style="font-size:.8rem;color:#666;margin-top:8px">販売王で「ツール → テキストデータ入力」→ 出力形式「売上伝票（消費税特例対応形式）」で取り込みます。最初は1伝票だけで試してください。</p>
+    <p style="font-size:.8rem;color:#666;margin-top:8px">販売王の「ツール → テキストデータ入力」で、①を「商品台帳（消費税特例対応形式）」、②を「売上伝票（消費税特例対応形式）」として、①→②の順に取り込みます。どちらも「重複データは取り込まない」に✅を入れてください（登録済みの品番は飛ばされます）。</p>
   </div>
 </main>
 <script>
@@ -206,13 +207,15 @@
     });
     $('export-card').hidden = slips.length === 0;
     const blocked = slips.filter(s => openErrors(s).length > 0).length;
-    $('download').disabled = blocked > 0 || slips.length === 0;
+    $('download').disabled = $('download-products').disabled = blocked > 0 || slips.length === 0;
     $('export-msg').textContent = blocked ? `要確認の伝票が${blocked}件あります。赤い行の原価を選んでください` : `${slips.length}伝票を出力します`;
   }
 
-  $('download').onclick = async () => {
+  $('download').onclick = () => download('/api/hanbaiou-csv', '売上伝票');
+  $('download-products').onclick = () => download('/api/hanbaiou-products-csv', '商品台帳');
+  async function download(url, kind) {
     const body = {
-      filename: `販売王_売上伝票_${new Date().toISOString().slice(0, 10)}`,
+      filename: `販売王_${kind}_${new Date().toISOString().slice(0, 10)}`,
       slips: slips.map(s => ({
         slipNo: s.read.slip_no,
         date: s.read.delivery_date,
@@ -224,7 +227,7 @@
         })),
       })),
     };
-    const res = await fetch('/api/hanbaiou-csv', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) {
       const j = await res.json();
       return alert(j.error + '\n' + (j.warnings || []).map(w => `伝票${w.slipNo} ${w.line}行目 ${w.productCode}: ${w.reason}`).join('\n'));
@@ -233,7 +236,7 @@
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = body.filename + '.csv'; a.click();
     URL.revokeObjectURL(a.href);
-  };
+  }
 
   function esc(v) { return String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
   function num(v) { return v == null ? '' : v; }
