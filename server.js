@@ -4,6 +4,7 @@ const cors = require('cors');
 const Anthropic = require('@anthropic-ai/sdk');
 const ExcelJS = require('exceljs');
 const path = require('path');
+const hanbaiou = require('./lib/hanbaiou');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -364,6 +365,29 @@ app.post('/api/export', async (req, res) => {
     res.end();
   } catch (err) {
     console.error('export error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/hanbaiou-csv
+// body: { slips: [{ slipNo, date, customerCode, memo, lines: [{ productCode, quantity, retailPrice, unitPrice, costPrice? }] }], filename? }
+// 原価率を判定できない明細があれば CSV を作らず 422 で一覧を返す（costPrice を手入力して再送する）。
+app.post('/api/hanbaiou-csv', (req, res) => {
+  try {
+    const { slips, filename } = req.body;
+    if (!Array.isArray(slips) || slips.length === 0) {
+      return res.status(400).json({ error: '伝票データが必要です' });
+    }
+    const { rows, warnings } = hanbaiou.buildRows(slips);
+    if (warnings.length > 0) {
+      return res.status(422).json({ error: '原価を判定できない明細があります', warnings });
+    }
+    const safeFilename = encodeURIComponent(filename || '販売王_売上伝票');
+    res.setHeader('Content-Type', 'text/csv; charset=Shift_JIS');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeFilename}.csv`);
+    res.send(hanbaiou.toCsvBuffer(rows));
+  } catch (err) {
+    console.error('hanbaiou-csv error:', err);
     res.status(500).json({ error: err.message });
   }
 });
