@@ -5,6 +5,7 @@ const Anthropic = require('@anthropic-ai/sdk');
 const ExcelJS = require('exceljs');
 const path = require('path');
 const hanbaiou = require('./lib/hanbaiou');
+const slipReader = require('./lib/slip-reader');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -365,6 +366,32 @@ app.post('/api/export', async (req, res) => {
     res.end();
   } catch (err) {
     console.error('export error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/slips/analyze
+// body: { image: { data: base64, mimeType } } → { slip, checks, read }
+app.post('/api/slips/analyze', async (req, res) => {
+  try {
+    const { image } = req.body;
+    if (!image || !image.data) return res.status(400).json({ error: '画像データが必要です' });
+    const read = await slipReader.readSlipImage(client, image.data, image.mimeType || 'image/jpeg');
+    res.json({ read, ...slipReader.toSlip(read) });
+  } catch (err) {
+    console.error('slips/analyze error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/slips/check — 画面で直した読み取り結果をもう一度チェックする
+// body: { read } (analyze が返した read と同じ形)
+app.post('/api/slips/check', (req, res) => {
+  try {
+    const { read } = req.body;
+    if (!read || !Array.isArray(read.lines)) return res.status(400).json({ error: '伝票データが必要です' });
+    res.json({ read, ...slipReader.toSlip(read) });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });

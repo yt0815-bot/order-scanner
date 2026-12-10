@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>販売王 売上伝票取り込み</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Hiragino Sans', 'Meiryo', sans-serif; background: #f5f6fa; color: #333; }
+  header { background: #1a1a2e; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 1.2rem; }
+  header a { color: #cbd5e0; font-size: .85rem; }
+  main { max-width: 1300px; margin: 0 auto; padding: 20px 16px; }
+  .card { background: #fff; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  #drop { border: 2px dashed #a0aec0; border-radius: 10px; padding: 32px; text-align: center; cursor: pointer; background: #f8faff; color: #718096; }
+  #drop.over { border-color: #4a6cf7; background: #eef2ff; }
+  button { font: inherit; border: none; border-radius: 6px; padding: 8px 16px; cursor: pointer; background: #4a6cf7; color: #fff; }
+  button:disabled { background: #a0aec0; cursor: default; }
+  button.sub { background: #e2e8f0; color: #333; padding: 4px 10px; font-size: .8rem; }
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  #status { font-size: .9rem; color: #555; }
+  .slip h2 { font-size: 1rem; margin-bottom: 10px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .head { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px 14px; margin-bottom: 10px; font-size: .85rem; }
+  .head label { display: flex; flex-direction: column; gap: 2px; color: #666; }
+  input, select { font: inherit; padding: 4px 6px; border: 1px solid #cbd5e0; border-radius: 4px; width: 100%; }
+  table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+  th, td { border: 1px solid #e2e8f0; padding: 4px 6px; text-align: right; }
+  th { background: #edf2f7; text-align: center; white-space: nowrap; }
+  td.l { text-align: left; }
+  td { white-space: nowrap; }
+  td input { width: 100%; min-width: 60px; text-align: right; }
+  td input.code { min-width: 110px; text-align: left; }
+  tr.err td { background: #fff5f5; }
+  tr.warn td { background: #fffbea; }
+  .checks { margin-top: 10px; font-size: .85rem; }
+  .checks li { margin: 4px 0 4px 18px; }
+  .checks li.error { color: #c53030; font-weight: 600; }
+  .checks li.warn { color: #975a16; }
+  .ok { color: #2f855a; font-weight: 600; font-size: .85rem; }
+  .pick { display: flex; gap: 4px; justify-content: flex-end; }
+  .badge { font-size: .75rem; padding: 2px 8px; border-radius: 10px; background: #edf2f7; }
+</style>
+</head>
+<body>
+<header><h1>販売王 売上伝票取り込み（統一伝票）</h1><a href="/">発注書スキャナーへ</a></header>
+<main>
+  <div class="card">
+    <div id="drop">伝票の写真をここにドロップ、またはクリックして選択（複数可）</div>
+    <input type="file" id="file" accept="image/*" multiple hidden>
+    <div class="actions">
+      <button id="analyze" disabled>AIで読み取る</button>
+      <span id="status"></span>
+    </div>
+  </div>
+  <div id="slips"></div>
+  <div class="card" id="export-card" hidden>
+    <div class="actions">
+      <button id="download">販売王CSVをダウンロード</button>
+      <span id="export-msg" style="font-size:.85rem"></span>
+    </div>
+    <p style="font-size:.8rem;color:#666;margin-top:8px">販売王で「ツール → テキストデータ入力」→ 出力形式「売上伝票（消費税特例対応形式）」で取り込みます。最初は1伝票だけで試してください。</p>
+  </div>
+</main>
+<script>
+(() => {
+  const CUSTOMERS = { '3': '有限会社チクマ', '7': '株式会社エリカ', '9': '有限会社ヒロノブ', '15': 'NirvanaDesignLabo' };
+  const $ = id => document.getElementById(id);
+  let files = [];
+  // 伝票ごと: { read, slip, checks, overrides: {行番号: 原価}, customerOverride, memoOverride }
+  const slips = [];
+
+  $('drop').onclick = () => $('file').click();
+  $('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); };
+  $('drop').ondragleave = () => $('drop').classList.remove('over');
+  $('drop').ondrop = e => { e.preventDefault(); $('drop').classList.remove('over'); addFiles([...e.dataTransfer.files]); };
+  $('file').onchange = () => { addFiles([...$('file').files]); $('file').value = ''; };
+  function addFiles(fs) {
+    files.push(...fs.filter(f => f.type.startsWith('image/')));
+    $('status').textContent = `${files.length}枚選択中`;
+    $('analyze').disabled = files.length === 0;
+  }
+
+  // 写真は大きいので長辺2400pxのJPEGに縮めて送る
+  function shrink(file) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(1, 2400 / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(img.src);
+        resolve(c.toDataURL('image/jpeg', 0.9).split(',')[1]);
+      };
+      img.onerror = () => reject(new Error(`${file.name} を開けません（HEICはJPEGに変換してください）`));
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  $('analyze').onclick = async () => {
+    $('analyze').disabled = true;
+    const todo = files; files = [];
+    for (let i = 0; i < todo.length; i++) {
+      $('status').textContent = `${todo.length}枚中${i + 1}枚目を読み取り中…`;
+      try {
+        const data = await shrink(todo[i]);
+        const res = await fetch('/api/slips/analyze', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image: { data, mimeType: 'image/jpeg' } }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error);
+        slips.push({ ...json, overrides: {}, file: todo[i].name });
+      } catch (err) {
+        alert(`${todo[i].name}: ${err.message}`);
+      }
+    }
+    $('status').textContent = '読み取り完了。内容を確認してください';
+    render();
+  };
+
+  async function recheck(idx) {
+    const s = slips[idx];
+    const res = await fetch('/api/slips/check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: s.read }),
+    });
+    const json = await res.json();
+    if (!res.ok) return alert(json.error);
+    Object.assign(s, { slip: json.slip, checks: json.checks });
+    render();
+  }
+
+  // その伝票で、まだ解決していないエラーを返す
+  function openErrors(s) {
+    return s.checks.filter(c => c.level === 'error').filter(c => {
+      if (c.line != null) return s.overrides[c.line] == null;
+      return true;
+    });
+  }
+
+  function render() {
+    const root = $('slips'); root.innerHTML = '';
+    slips.forEach((s, idx) => {
+      const r = s.read, sl = s.slip;
+      const customer = s.customerOverride || sl.customerCode || '';
+      const memo = s.memoOverride ?? sl.memo ?? '';
+      const lineErr = new Set(s.checks.filter(c => c.level === 'error' && c.line).map(c => c.line));
+      const lineWarn = new Set(s.checks.filter(c => c.level === 'warn' && c.line).map(c => c.line));
+      const open = openErrors(s);
+      const div = document.createElement('div');
+      div.className = 'card slip';
+      div.innerHTML = `
+        <h2>伝票 ${esc(r.slip_no)} <span class="badge">${esc(r.store_name)}</span>
+          ${open.length ? `<span class="checks"><b style="color:#c53030">要確認 ${open.length}件</b></span>` : '<span class="ok">✓ 取り込みOK</span>'}
+          <button class="sub" data-act="del">この伝票を外す</button></h2>
+        <div class="head">
+          <label>伝票番号<input data-f="slip_no" value="${esc(r.slip_no)}"></label>
+          <label>納品日（YYYY/MM/DD）<input data-f="delivery_date" value="${esc(r.delivery_date || '')}"></label>
+          <label>得意先<select data-act="customer"><option value="">（選択）</option>${Object.entries(CUSTOMERS).map(([k, v]) => `<option value="${k}" ${k === customer ? 'selected' : ''}>${k} ${v}</option>`).join('')}</select></label>
+          <label>摘要（店舗名）<input data-act="memo" value="${esc(memo)}"></label>
+        </div>
+        <table>
+          <tr><th>行</th><th>品番</th><th>数量</th><th>上代</th><th>単価</th><th>掛率</th><th>仕入先</th><th>区分</th><th>決まりの原価</th><th>手書き原価</th><th>採用する原価</th></tr>
+          ${r.lines.map((l, i) => {
+            const n = i + 1, x = sl.lines[i] || {};
+            const chosen = s.overrides[n] ?? x.costPrice;
+            const conflict = lineErr.has(n);
+            return `<tr class="${conflict && s.overrides[n] == null ? 'err' : lineWarn.has(n) ? 'warn' : ''}">
+              <td>${n}</td>
+              <td class="l"><input class="code" data-l="${i}" data-k="product_code" value="${esc(l.product_code)}"></td>
+              <td><input data-l="${i}" data-k="quantity" value="${num(l.quantity)}"></td>
+              <td><input data-l="${i}" data-k="retail_price" value="${num(l.retail_price)}"></td>
+              <td><input data-l="${i}" data-k="unit_price" value="${num(l.unit_price)}"></td>
+              <td>${x.salesRate != null ? x.salesRate + '%' : '-'}</td>
+              <td>${esc(x.supplier || '')}</td>
+              <td>${esc(x.kind || '')}${x.costRate ? ' ' + x.costRate + '%' : ''}</td>
+              <td>${x.ruleCost ?? '-'}</td>
+              <td><input data-l="${i}" data-k="handwritten_cost" value="${num(l.handwritten_cost)}"></td>
+              <td>${conflict ? `<div class="pick">
+                    ${x.ruleCost != null ? `<button class="sub" data-pick="${n}" data-v="${x.ruleCost}">決まり ${x.ruleCost}</button>` : ''}
+                    ${l.handwritten_cost != null ? `<button class="sub" data-pick="${n}" data-v="${l.handwritten_cost}">手書き ${l.handwritten_cost}</button>` : ''}
+                  </div>` : ''}
+                  <input data-cost="${n}" value="${chosen ?? ''}" placeholder="原価"></td>
+            </tr>`;
+          }).join('')}
+        </table>
+        <div class="actions"><button class="sub" data-act="recheck">直した内容で再チェック</button></div>
+        <ul class="checks">${s.checks.map(c => `<li class="${c.level}">${esc(c.msg)}${c.line && s.overrides[c.line] != null ? ' → 採用: ' + s.overrides[c.line] + '円' : ''}</li>`).join('')}</ul>`;
+
+      div.querySelectorAll('[data-f]').forEach(el => el.onchange = () => { r[el.dataset.f] = el.value.trim(); });
+      div.querySelectorAll('[data-l]').forEach(el => el.onchange = () => {
+        const v = el.value.trim();
+        r.lines[el.dataset.l][el.dataset.k] = el.dataset.k === 'product_code' ? v : (v === '' ? null : Number(v.replace(/,/g, '')));
+      });
+      div.querySelectorAll('[data-pick]').forEach(el => el.onclick = () => { s.overrides[el.dataset.pick] = Number(el.dataset.v); render(); });
+      div.querySelectorAll('[data-cost]').forEach(el => el.onchange = () => {
+        const v = el.value.trim();
+        if (v === '') delete s.overrides[el.dataset.cost]; else s.overrides[el.dataset.cost] = Number(v.replace(/,/g, ''));
+        render();
+      });
+      div.querySelector('[data-act=customer]').onchange = e => { s.customerOverride = e.target.value; r.customer_code = e.target.value || null; s.overrides = {}; recheck(idx); };
+      div.querySelector('[data-act=memo]').onchange = e => { s.memoOverride = e.target.value; };
+      div.querySelector('[data-act=recheck]').onclick = () => { s.overrides = {}; recheck(idx); };
+      div.querySelector('[data-act=del]').onclick = () => { slips.splice(idx, 1); render(); };
+      root.appendChild(div);
+    });
+    $('export-card').hidden = slips.length === 0;
+    const blocked = slips.filter(s => openErrors(s).length > 0).length;
+    $('download').disabled = blocked > 0 || slips.length === 0;
+    $('export-msg').textContent = blocked ? `要確認の伝票が${blocked}件あります。赤い行の原価を選んでください` : `${slips.length}伝票を出力します`;
+  }
+
+  $('download').onclick = async () => {
+    const body = {
+      filename: `販売王_売上伝票_${new Date().toISOString().slice(0, 10)}`,
+      slips: slips.map(s => ({
+        slipNo: s.read.slip_no,
+        date: s.read.delivery_date,
+        customerCode: s.customerOverride || s.slip.customerCode,
+        memo: s.memoOverride ?? s.slip.memo,
+        lines: s.slip.lines.map((l, i) => ({
+          productCode: l.productCode, quantity: l.quantity, retailPrice: l.retailPrice, unitPrice: l.unitPrice,
+          costPrice: s.overrides[i + 1] ?? l.costPrice,
+        })),
+      })),
+    };
+    const res = await fetch('/api/hanbaiou-csv', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) {
+      const j = await res.json();
+      return alert(j.error + '\n' + (j.warnings || []).map(w => `伝票${w.slipNo} ${w.line}行目 ${w.productCode}: ${w.reason}`).join('\n'));
+    }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = body.filename + '.csv'; a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  function esc(v) { return String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+  function num(v) { return v == null ? '' : v; }
+})();
+</script>
+</body>
+</html>
